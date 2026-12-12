@@ -1,10 +1,17 @@
-"""Load daily closing prices and simulate one buy-and-hold position."""
+"""Load daily closing prices and execute single-asset portfolio targets."""
 
 import csv
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import date
 from decimal import Decimal, InvalidOperation
+from enum import Enum
 from pathlib import Path
+
+
+class Target(Enum):
+    CASH = "cash"
+    INVESTED = "invested"
 
 
 @dataclass(frozen=True)
@@ -20,6 +27,8 @@ class Trade:
     price: Decimal
     units: Decimal
     notional: Decimal
+    side: str = "BUY"
+    fee: Decimal = Decimal(0)
 
 
 @dataclass(frozen=True)
@@ -30,10 +39,15 @@ class Equity:
 
 @dataclass(frozen=True)
 class BacktestResult:
-    trade: Trade | None
+    trades: list[Trade]
     equity: list[Equity]
     total_return: Decimal
     maximum_drawdown: Decimal
+
+    @property
+    def trade(self) -> Trade | None:
+        """Return the first fill for callers of the buy-and-hold API."""
+        return self.trades[0] if self.trades else None
 
 
 def read_closes(path: Path) -> list[Close]:
@@ -77,28 +91,52 @@ def read_closes(path: Path) -> list[Close]:
 
 
 def buy_and_hold(closes: list[Close], starting_cash: Decimal) -> BacktestResult:
-    """Use validated chronological closes and fill at the second close, if present."""
+    """Request an invested portfolio after every close."""
+    return run_backtest(closes, starting_cash, lambda close: Target.INVESTED)
+
+
+def run_backtest(
+    closes: list[Close], starting_cash: Decimal, strategy: Callable[[Close], Target]
+) -> BacktestResult:
+    """Call the strategy after each validated chronological close.
+
+    Each call receives the current close. A changed target fills at the next close.
+    """
     if not starting_cash.is_finite() or starting_cash <= 0:
         raise ValueError("starting cash must be finite and positive")
     if not closes:
         raise ValueError("backtest requires at least one closing price")
 
-    trade = None
-    equity = [Equity(closes[0].date, starting_cash)]
-    if len(closes) >= 2:
-        fill = closes[1]
-        trade = Trade(
-            signal_date=closes[0].date,
-            fill_date=fill.date,
-            price=fill.adjusted_close,
-            units=starting_cash / fill.adjusted_close,
-            notional=starting_cash,
-        )
-        # Mark equity using the price ratio to avoid reusing rounded units.
-        equity.extend(
-            Equity(close.date, starting_cash * close.adjusted_close / fill.adjusted_close)
-            for close in closes[1:]
-        )
+    zero = Decimal(0)
+    cash = starting_cash
+    position: Trade | None = None
+    pending_signal: tuple[date, Target] | None = None
+    trades = []
+    equity = []
+    for close in closes:
+        price = close.adjusted_close
+        position_value = zero
+        if position is not None:
+            # Value the fractional units from the original buy to avoid rounding the units first.
+            position_value = position.notional * price / position.price
+
+        if pending_signal is not None:
+            signal_date, target = pending_signal
+            if target is Target.INVESTED and position is None:
+                position = Trade(signal_date, close.date, price, cash / price, cash)
+                trades.append(position)
+                position_value = cash
+                cash = zero
+            elif target is Target.CASH and position is not None:
+                trades.append(
+                    Trade(signal_date, close.date, price, position.units, position_value, side="SELL")
+                )
+                cash = position_value
+                position = None
+                position_value = zero
+
+        equity.append(Equity(close.date, cash + position_value))
+        pending_signal = (close.date, strategy(close))
 
     peak = starting_cash
     maximum_drawdown = Decimal(0)
@@ -107,4 +145,4 @@ def buy_and_hold(closes: list[Close], starting_cash: Decimal) -> BacktestResult:
         maximum_drawdown = min(maximum_drawdown, daily.equity / peak - 1)
 
     total_return = equity[-1].equity / starting_cash - 1
-    return BacktestResult(trade, equity, total_return, maximum_drawdown)
+    return BacktestResult(trades, equity, total_return, maximum_drawdown)

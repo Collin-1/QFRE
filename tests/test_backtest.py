@@ -7,10 +7,48 @@ from pathlib import Path
 
 import pytest
 
-from qfre.backtest import Close, buy_and_hold, read_closes
+from qfre.backtest import Close, Equity, Target, Trade, buy_and_hold, read_closes, run_backtest
 
 
 FIXTURE = Path(__file__).parent / "fixtures" / "daily.csv"
+
+
+def test_target_changes_fill_at_next_close_and_allow_reentry():
+    sessions = [date(2024, 1, day) for day in (4, 5, 8, 9, 10, 11, 12)]
+    first, second, third, fourth, fifth, sixth, seventh = sessions
+    closes = [
+        Close(session, Decimal(price))
+        for session, price in zip(sessions, (100, 125, 100, 75, 60, 50, 55), strict=True)
+    ]
+    targets = iter((
+        Target.INVESTED, Target.INVESTED, Target.CASH, Target.CASH,
+        Target.INVESTED, Target.INVESTED, Target.CASH,
+    ))
+    observed = []
+
+    def strategy(close: Close) -> Target:
+        observed.append(close)
+        return next(targets)
+
+    result = run_backtest(closes, Decimal(1000), strategy)
+
+    assert observed == closes
+    assert result.trades == [
+        Trade(first, second, Decimal(125), Decimal(8), Decimal(1000), side="BUY", fee=Decimal(0)),
+        Trade(third, fourth, Decimal(75), Decimal(8), Decimal(600), side="SELL", fee=Decimal(0)),
+        Trade(fifth, sixth, Decimal(50), Decimal(12), Decimal(600), side="BUY", fee=Decimal(0)),
+    ]
+    assert result.equity == [
+        Equity(first, Decimal(1000)),
+        Equity(second, Decimal(1000)),
+        Equity(third, Decimal(800)),
+        Equity(fourth, Decimal(600)),
+        Equity(fifth, Decimal(600)),
+        Equity(sixth, Decimal(600)),
+        Equity(seventh, Decimal(660)),
+    ]
+    assert result.total_return == Decimal("-0.34")
+    assert result.maximum_drawdown == Decimal("-0.40")
 
 
 def test_fixture_cli(tmp_path):
