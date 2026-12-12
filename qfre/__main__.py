@@ -19,10 +19,12 @@ def write_trade_log(path: Path, result: BacktestResult) -> None:
     with path.open("w", encoding="utf-8", newline="") as output:
         writer = csv.writer(output)
         writer.writerow(("signal_date", "fill_date", "side", "price", "units", "notional", "fee"))
-        if result.trade is not None:
-            trade = result.trade
+        for trade in result.trades:
             writer.writerow(
-                (trade.signal_date, trade.fill_date, "BUY", trade.price, trade.units, trade.notional, 0)
+                (
+                    trade.signal_date, trade.fill_date, trade.side, trade.price,
+                    trade.units, trade.notional, trade.fee,
+                )
             )
 
 
