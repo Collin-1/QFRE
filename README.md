@@ -6,7 +6,7 @@ dates and missing, nonfinite, or non-positive adjusted closes. It sorts sessions
 
 With the default buy-and-hold strategy, the signal occurs after the first close.
 At the next available session's close,
-the strategy invests all starting cash in fractional units with zero fees and holds
+the strategy uses its cash to buy fractional units and holds
 the position through the final close. If the input contains only one session, the
 portfolio stays in cash and the trade log contains only its header.
 
@@ -39,11 +39,16 @@ percentage.
 
 Add `--compare-buy-and-hold` to a moving-average run to print return and drawdown
 for both strategies. Both use the full input CSV as the evaluation period, the
-same starting cash, next-session close execution, and zero fees. Moving-average
+same starting cash, next-session close execution, and fee rate. Moving-average
 stays in cash during warm-up, and that period counts toward its results.
 
+`--fee-bps` sets the proportional fee for each buy and sell and defaults to 0.
+It accepts finite values of at least 0 and less than 10,000 basis points. A rate of
+10 basis points charges 0.10% of each trade's notional. Buys use the available
+cash for both the purchase and the fee. Sells deduct the fee from gross proceeds.
+
 ```sh
-qfre tests/fixtures/moving_average.csv --strategy moving-average --window 2 --starting-cash 1000 --compare-buy-and-hold --trades ma-trades.csv --equity ma-equity.csv
+qfre tests/fixtures/moving_average.csv --strategy moving-average --window 2 --starting-cash 1000 --compare-buy-and-hold --fee-bps 10 --trades ma-trades.csv --equity ma-equity.csv
 ```
 
 The command writes `ma-trades.csv` and `ma-equity.csv` for moving-average. It also

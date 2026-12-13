@@ -51,6 +51,28 @@ def test_target_changes_fill_at_next_close_and_allow_reentry():
     assert result.maximum_drawdown == Decimal("-0.40")
 
 
+def test_buy_and_sell_fees_reduce_equity_on_the_fill_dates():
+    first, second, third, fourth = sessions = [date(2024, 1, day) for day in (8, 9, 10, 11)]
+    closes = [
+        Close(session, Decimal(price))
+        for session, price in zip(sessions, (90, 100, 110, 120), strict=True)
+    ]
+    targets = iter((Target.INVESTED, Target.CASH, Target.CASH, Target.CASH))
+
+    result = run_backtest(closes, Decimal(1010), lambda close: next(targets), fee_bps=Decimal(100))
+
+    assert result.trades == [
+        Trade(first, second, Decimal(100), Decimal(10), Decimal(1000), side="BUY", fee=Decimal(10)),
+        Trade(second, third, Decimal(110), Decimal(10), Decimal(1100), side="SELL", fee=Decimal(11)),
+    ]
+    assert result.equity == [
+        Equity(first, Decimal(1010)),
+        Equity(second, Decimal(1000)),
+        Equity(third, Decimal(1089)),
+        Equity(fourth, Decimal(1089)),
+    ]
+
+
 def test_fixture_cli(tmp_path):
     trades = tmp_path / "trades.csv"
     equity = tmp_path / "equity.csv"
@@ -82,6 +104,28 @@ def test_fixture_cli(tmp_path):
             ("2024-01-08", 900),
             ("2024-01-09", 990),
         ]
+
+
+@pytest.mark.parametrize(("fee_bps", "message"), [
+    ("-0.1", "fee-bps must be finite"),
+    ("10000", "fee-bps must be finite"),
+    ("10001", "fee-bps must be finite"),
+    ("NaN", "fee-bps must be finite"),
+    ("Infinity", "fee-bps must be finite"),
+    ("not-a-number", "must be a decimal number"),
+])
+def test_cli_rejects_invalid_fees(fee_bps, message, tmp_path):
+    run = subprocess.run(
+        [
+            sys.executable, "-m", "qfre", str(FIXTURE), "--fee-bps", fee_bps,
+            "--trades", str(tmp_path / "trades.csv"), "--equity", str(tmp_path / "equity.csv"),
+        ],
+        capture_output=True,
+        text=True,
+    )
+    assert run.returncode == 2
+    assert message in run.stderr
+    assert not list(tmp_path.iterdir())
 
 
 @pytest.mark.parametrize(

@@ -106,6 +106,31 @@ def test_cli_compares_moving_average_with_buy_and_hold(tmp_path, monkeypatch, ca
         }]
 
 
+def test_cli_charges_proportional_fees_in_both_comparison_trade_logs(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    assert main([
+        str(FIXTURE), "--strategy", "moving-average", "--window", "2",
+        "--compare-buy-and-hold", "--starting-cash", "1000", "--fee-bps", "10.5",
+    ]) == 0
+
+    fee_rate = Decimal("0.00105")
+    for path, sides in (
+        ("trades.csv", ["BUY", "SELL", "BUY"]),
+        ("benchmark_trades.csv", ["BUY"]),
+    ):
+        with Path(path).open(newline="", encoding="utf-8") as file:
+            trades = list(csv.DictReader(file))
+        assert [trade["side"] for trade in trades] == sides
+        for trade in trades:
+            assert Decimal(trade["fee"]) == Decimal(trade["notional"]) * fee_rate > 0
+
+    with Path("equity_comparison.csv").open(newline="", encoding="utf-8") as file:
+        _, benchmark_fill, strategy_fill, *_ = csv.DictReader(file)
+    expected_buy_notional = Decimal(1000) / (1 + fee_rate)
+    assert Decimal(benchmark_fill["benchmark_equity"]) == expected_buy_notional
+    assert Decimal(strategy_fill["strategy_equity"]) == expected_buy_notional
+
+
 @pytest.mark.parametrize("options", [[], ["--strategy", "buy-and-hold"]])
 def test_cli_rejects_comparison_with_buy_and_hold(options, tmp_path, monkeypatch, capsys):
     monkeypatch.chdir(tmp_path)
