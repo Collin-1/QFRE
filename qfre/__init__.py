@@ -1,1 +1,1 @@
-"""Daily single-asset buy-and-hold backtesting."""
+"""Daily single-asset backtesting."""

@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "qfre"
 version = "0.1.0"
-description = "A daily single-asset buy-and-hold backtest"
+description = "A daily single-asset backtest"
 readme = "README.md"
 requires-python = ">=3.10"
 
