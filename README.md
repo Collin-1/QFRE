@@ -38,9 +38,14 @@ percentage.
 ### Compare moving-average with buy-and-hold
 
 Add `--compare-buy-and-hold` to a moving-average run to print return and drawdown
-for both strategies. Both use the full input CSV as the evaluation period, the
-same starting cash, next-session close execution, and fee rate. Moving-average
-stays in cash during warm-up, and that period counts toward its results.
+for both strategies. Both use the same evaluation dates, starting cash,
+next-session close execution, and fee rate.
+
+Use `--start-date` and `--end-date` in `YYYY-MM-DD` form to set inclusive evaluation
+bounds. If a bound is omitted, the evaluation extends to that end of the CSV.
+Earlier rows warm up the moving average. Both portfolios start the first
+evaluation session in cash, and the earliest fill is at the following session's
+close. Equity and fills cover only the evaluation sessions.
 
 `--fee-bps` sets the proportional fee for each buy and sell and defaults to 0.
 It accepts finite values of at least 0 and less than 10,000 basis points. A rate of
@@ -55,3 +60,6 @@ The command writes `ma-trades.csv` and `ma-equity.csv` for moving-average. It al
 writes `equity_comparison.csv` with `date`, `strategy_equity`, and `benchmark_equity`
 columns and `benchmark_trades.csv` with the standard trade columns. The two
 comparison files are written to the current directory.
+
+See the [SPY historical comparison](SPY-COMPARISON.md) for the development and
+holdout results, dataset checksums, and commands to reproduce all six runs.

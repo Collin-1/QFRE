@@ -131,6 +131,60 @@ def test_cli_charges_proportional_fees_in_both_comparison_trade_logs(tmp_path, m
     assert Decimal(strategy_fill["strategy_equity"]) == expected_buy_notional
 
 
+@pytest.mark.parametrize(("warmup_close", "expected_strategy_fills"), [
+    (110, [("2024-01-08", "2024-01-09")]),
+    (150, []),
+])
+def test_cli_uses_earlier_prices_but_only_trades_in_evaluation_period(
+    warmup_close, expected_strategy_fills, tmp_path, monkeypatch,
+):
+    monkeypatch.chdir(tmp_path)
+    prices = Path("prices.csv")
+    prices.write_text(
+        "date,adjusted_close\n"
+        f"2024-01-04,100\n2024-01-05,{warmup_close}\n"
+        "2024-01-08,125\n2024-01-09,90\n2024-01-10,75\n",
+        encoding="utf-8",
+    )
+
+    assert main([
+        str(prices), "--strategy", "moving-average", "--window", "2", "--compare-buy-and-hold",
+        "--start-date", "2024-01-08", "--end-date", "2024-01-09",
+    ]) == 0
+
+    for path, expected_fills in (
+        ("trades.csv", expected_strategy_fills),
+        ("benchmark_trades.csv", [("2024-01-08", "2024-01-09")]),
+    ):
+        with Path(path).open(newline="", encoding="utf-8") as file:
+            trades = list(csv.DictReader(file))
+        assert [(trade["signal_date"], trade["fill_date"]) for trade in trades] == expected_fills
+        assert all(trade["side"] == "BUY" and Decimal(trade["price"]) == 90 for trade in trades)
+
+    for path, equity_columns in (
+        ("equity.csv", ("equity",)),
+        ("equity_comparison.csv", ("strategy_equity", "benchmark_equity")),
+    ):
+        with Path(path).open(newline="", encoding="utf-8") as file:
+            equity = list(csv.DictReader(file))
+        assert [row["date"] for row in equity] == ["2024-01-08", "2024-01-09"]
+        assert all(Decimal(equity[0][column]) == 1000 for column in equity_columns)
+
+
+@pytest.mark.parametrize(("options", "message"), [
+    (["--start-date", "2024-02-30"], "must be a valid date in YYYY-MM-DD form"),
+    (["--start-date", "2024-01-09", "--end-date", "2024-01-08"], "start date must be on or before end date"),
+    (["--end-date", "2024-01-01"], "evaluation period contains no closing prices"),
+])
+def test_cli_rejects_invalid_evaluation_periods(options, message, tmp_path, monkeypatch, capsys):
+    monkeypatch.chdir(tmp_path)
+    with pytest.raises(SystemExit) as error:
+        main([str(FIXTURE), *options])
+    assert error.value.code == 2
+    assert message in capsys.readouterr().err
+    assert not list(tmp_path.iterdir())
+
+
 @pytest.mark.parametrize("options", [[], ["--strategy", "buy-and-hold"]])
 def test_cli_rejects_comparison_with_buy_and_hold(options, tmp_path, monkeypatch, capsys):
     monkeypatch.chdir(tmp_path)
