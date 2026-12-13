@@ -24,7 +24,8 @@ def test_moving_average_warms_up_and_targets_cash_on_equality():
     ]
 
 
-def test_moving_average_cli_fills_at_the_next_close(tmp_path, capsys):
+def test_moving_average_cli_fills_at_the_next_close(tmp_path, monkeypatch, capsys):
+    monkeypatch.chdir(tmp_path)
     trades = tmp_path / "trades.csv"
     equity = tmp_path / "equity.csv"
     assert main([
@@ -34,6 +35,7 @@ def test_moving_average_cli_fills_at_the_next_close(tmp_path, capsys):
     assert capsys.readouterr().out.splitlines() == [
         "Total return: -34.00%", "Maximum drawdown: -40.00%",
     ]
+    assert set(tmp_path.iterdir()) == {trades, equity}
     with trades.open(newline="", encoding="utf-8") as file:
         assert list(csv.reader(file)) == [
             ["signal_date", "fill_date", "side", "price", "units", "notional", "fee"],
@@ -52,6 +54,81 @@ def test_moving_average_cli_fills_at_the_next_close(tmp_path, capsys):
             ("2024-01-12", 600),
             ("2024-01-16", 660),
         ]
+
+
+def test_cli_compares_moving_average_with_buy_and_hold(tmp_path, monkeypatch, capsys):
+    monkeypatch.chdir(tmp_path)
+    assert main([
+        str(FIXTURE), "--strategy", "moving-average", "--window", "2",
+        "--starting-cash", "1000", "--compare-buy-and-hold",
+        "--trades", "ma-trades.csv", "--equity", "ma-equity.csv",
+    ]) == 0
+    assert capsys.readouterr().out.splitlines() == [
+        "Moving-average strategy", "Total return: -34.00%", "Maximum drawdown: -40.00%", "",
+        "Buy-and-hold benchmark", "Total return: 20.00%", "Maximum drawdown: -40.00%",
+    ]
+    assert {path.name for path in tmp_path.iterdir()} == {
+        "ma-trades.csv", "ma-equity.csv", "equity_comparison.csv", "benchmark_trades.csv",
+    }
+
+    with Path("equity_comparison.csv").open(newline="", encoding="utf-8") as file:
+        reader = csv.DictReader(file)
+        assert reader.fieldnames == ["date", "strategy_equity", "benchmark_equity"]
+        comparison = [
+            (row["date"], Decimal(row["strategy_equity"]), Decimal(row["benchmark_equity"]))
+            for row in reader
+        ]
+    assert comparison == [
+        ("2024-01-04", 1000, 1000),
+        ("2024-01-05", 1000, 1000),
+        ("2024-01-08", 1000, Decimal(125000) / 110),
+        ("2024-01-09", 720, Decimal(90000) / 110),
+        ("2024-01-10", 600, Decimal(75000) / 110),
+        ("2024-01-11", 600, Decimal(100000) / 110),
+        ("2024-01-12", 600, Decimal(120000) / 110),
+        ("2024-01-16", 660, 1200),
+    ]
+    with Path("ma-equity.csv").open(newline="", encoding="utf-8") as file:
+        assert [(row["date"], Decimal(row["equity"])) for row in csv.DictReader(file)] == [
+            (session, equity) for session, equity, _ in comparison
+        ]
+    with Path("ma-trades.csv").open(newline="", encoding="utf-8") as file:
+        strategy_trades = csv.DictReader(file)
+        assert [(row["fill_date"], row["side"]) for row in strategy_trades] == [
+            ("2024-01-08", "BUY"), ("2024-01-10", "SELL"), ("2024-01-12", "BUY"),
+        ]
+    with Path("benchmark_trades.csv").open(newline="", encoding="utf-8") as file:
+        benchmark_trades = csv.DictReader(file)
+        assert benchmark_trades.fieldnames == strategy_trades.fieldnames
+        assert list(benchmark_trades) == [{
+            "signal_date": "2024-01-04", "fill_date": "2024-01-05", "side": "BUY",
+            "price": "110", "units": str(Decimal(1000) / 110), "notional": "1000", "fee": "0",
+        }]
+
+
+@pytest.mark.parametrize("options", [[], ["--strategy", "buy-and-hold"]])
+def test_cli_rejects_comparison_with_buy_and_hold(options, tmp_path, monkeypatch, capsys):
+    monkeypatch.chdir(tmp_path)
+    with pytest.raises(SystemExit) as error:
+        main([str(FIXTURE), *options, "--compare-buy-and-hold"])
+    assert error.value.code == 2
+    assert "--compare-buy-and-hold requires --strategy moving-average" in capsys.readouterr().err
+    assert not list(tmp_path.iterdir())
+
+
+def test_cli_rejects_a_comparison_output_path_collision(tmp_path, monkeypatch, capsys):
+    monkeypatch.chdir(tmp_path)
+    path = Path("equity_comparison.csv")
+    path.write_text("existing data", encoding="utf-8")
+    with pytest.raises(SystemExit) as error:
+        main([
+            str(FIXTURE), "--strategy", "moving-average", "--window", "2",
+            "--compare-buy-and-hold", "--trades", str(path),
+        ])
+    assert error.value.code == 2
+    assert "input and output CSV paths must be distinct" in capsys.readouterr().err
+    assert path.read_text(encoding="utf-8") == "existing data"
+    assert set(tmp_path.iterdir()) == {tmp_path / path}
 
 
 def test_moving_average_cli_defaults_to_200_sessions(tmp_path, monkeypatch):

@@ -36,6 +36,21 @@ def write_daily_equity(path: Path, result: BacktestResult) -> None:
         writer.writerows((row.date, row.equity) for row in result.equity)
 
 
+def write_equity_comparison(path: Path, strategy: BacktestResult, benchmark: BacktestResult) -> None:
+    with path.open("w", encoding="utf-8", newline="") as output:
+        writer = csv.writer(output)
+        writer.writerow(("date", "strategy_equity", "benchmark_equity"))
+        for selected, baseline in zip(strategy.equity, benchmark.equity, strict=True):
+            if selected.date != baseline.date:
+                raise ValueError("strategy and benchmark equity dates must match")
+            writer.writerow((selected.date, selected.equity, baseline.equity))
+
+
+def print_summary(result: BacktestResult) -> None:
+    print(f"Total return: {result.total_return:.2%}")
+    print(f"Maximum drawdown: {result.maximum_drawdown:.2%}")
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Run a daily single-asset backtest.")
     parser.add_argument("prices", type=Path, help="input CSV with date and adjusted_close columns")
@@ -52,29 +67,50 @@ def main(argv: list[str] | None = None) -> int:
         "--window", type=int, metavar="N",
         help=f"moving-average window in sessions (minimum: 2, default: {DEFAULT_MOVING_AVERAGE_WINDOW})",
     )
+    parser.add_argument(
+        "--compare-buy-and-hold", action="store_true",
+        help="compare moving-average with buy-and-hold and write comparison CSVs",
+    )
     args = parser.parse_args(argv)
-    if args.strategy == "buy-and-hold" and args.window is not None:
-        parser.error("--window requires --strategy moving-average")
+    if args.strategy == "buy-and-hold":
+        if args.window is not None:
+            parser.error("--window requires --strategy moving-average")
+        if args.compare_buy_and_hold:
+            parser.error("--compare-buy-and-hold requires --strategy moving-average")
+
+    comparison_path = Path("equity_comparison.csv")
+    benchmark_trades_path = Path("benchmark_trades.csv")
+    paths = (args.prices, args.trades, args.equity)
+    if args.compare_buy_and_hold:
+        paths += (comparison_path, benchmark_trades_path)
 
     try:
         strategy = None
         if args.strategy == "moving-average":
             window = DEFAULT_MOVING_AVERAGE_WINDOW if args.window is None else args.window
             strategy = MovingAverage(window)
-        if len({path.resolve() for path in (args.prices, args.trades, args.equity)}) != 3:
-            raise ValueError("input, trade log, and equity CSV paths must be distinct")
+        if len({path.resolve() for path in paths}) != len(paths):
+            raise ValueError("input and output CSV paths must be distinct")
         closes = read_closes(args.prices)
         if strategy is None:
             result = buy_and_hold(closes, args.starting_cash)
         else:
             result = run_backtest(closes, args.starting_cash, strategy)
+        benchmark = buy_and_hold(closes, args.starting_cash) if args.compare_buy_and_hold else None
         write_trade_log(args.trades, result)
         write_daily_equity(args.equity, result)
+        if benchmark is not None:
+            write_trade_log(benchmark_trades_path, benchmark)
+            write_equity_comparison(comparison_path, result, benchmark)
     except (ValueError, OSError, csv.Error, DecimalException) as error:
         parser.error(str(error))
 
-    print(f"Total return: {result.total_return:.2%}")
-    print(f"Maximum drawdown: {result.maximum_drawdown:.2%}")
+    if benchmark is not None:
+        print("Moving-average strategy")
+    print_summary(result)
+    if benchmark is not None:
+        print("\nBuy-and-hold benchmark")
+        print_summary(benchmark)
     return 0
 
 

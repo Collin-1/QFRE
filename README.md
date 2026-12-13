@@ -34,3 +34,19 @@ to 1000, and the default output files are `trades.csv` and `equity.csv` in the
 current directory. The CLI prints total return relative to starting cash and the
 largest percentage decline from a running equity peak, reported as a non-positive
 percentage.
+
+### Compare moving-average with buy-and-hold
+
+Add `--compare-buy-and-hold` to a moving-average run to print return and drawdown
+for both strategies. Both use the full input CSV as the evaluation period, the
+same starting cash, next-session close execution, and zero fees. Moving-average
+stays in cash during warm-up, and that period counts toward its results.
+
+```sh
+qfre tests/fixtures/moving_average.csv --strategy moving-average --window 2 --starting-cash 1000 --compare-buy-and-hold --trades ma-trades.csv --equity ma-equity.csv
+```
+
+The command writes `ma-trades.csv` and `ma-equity.csv` for moving-average. It also
+writes `equity_comparison.csv` with `date`, `strategy_equity`, and `benchmark_equity`
+columns and `benchmark_trades.csv` with the standard trade columns. The two
+comparison files are written to the current directory.
