@@ -63,3 +63,20 @@ comparison files are written to the current directory.
 
 See the [SPY historical comparison](SPY-COMPARISON.md) for the development and
 holdout results, dataset checksums, and commands to reproduce all six runs.
+
+### Portfolio volatility and covariance
+
+Run the risk module on a CSV with a `date` column and one column of daily simple
+returns per asset. Enter returns and long-only weights as decimals. Supply one
+weight per asset, with all weights summing to 1.
+
+```sh
+python -m qfre.risk tests/fixtures/risk_returns.csv --weight A=0.75 --weight B=0.25
+```
+
+The command prints daily and annualized asset and portfolio volatility, the daily
+sample covariance matrix, and the dated portfolio return series. Returns and
+volatilities are displayed as decimals, so `0.05` means 5%. Sample variance and
+covariance use `n - 1`. Annualization multiplies daily volatility by `sqrt(252)`,
+assuming 252 trading sessions per year. Fixed weights model rebalancing each
+session without trading costs.
