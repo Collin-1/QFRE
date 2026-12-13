@@ -1,0 +1,182 @@
+"""Sample covariance and fixed-weight portfolio volatility from daily returns."""
+
+import argparse
+import csv
+import sys
+from dataclasses import dataclass
+from datetime import date
+from decimal import Decimal, DecimalException, InvalidOperation
+from fractions import Fraction
+from pathlib import Path
+from statistics import mean, variance
+
+from .backtest import parse_session_date
+
+
+TRADING_SESSIONS_PER_YEAR = 252
+
+
+@dataclass(frozen=True)
+class DailyReturns:
+    assets: tuple[str, ...]
+    sessions: dict[date, tuple[Decimal, ...]]
+
+
+@dataclass(frozen=True)
+class Volatility:
+    daily: Decimal
+    annualized: Decimal
+
+
+@dataclass(frozen=True)
+class RiskResult:
+    covariance: dict[str, dict[str, Decimal]]
+    asset_volatility: dict[str, Volatility]
+    portfolio_returns: dict[date, Decimal]
+    portfolio_volatility: Volatility
+
+
+def read_returns(path: Path) -> DailyReturns:
+    sessions = {}
+    with path.open(encoding="utf-8-sig", newline="") as source:
+        reader = csv.DictReader(source, strict=True)
+        headers = reader.fieldnames or []
+        if "date" not in headers or len(headers) < 2:
+            raise ValueError("CSV must have a date column and at least one asset column")
+        if len(set(headers)) != len(headers) or any(not header.strip() for header in headers):
+            raise ValueError("CSV column names must be unique and nonempty")
+        assets = tuple(header for header in headers if header != "date")
+
+        for row in reader:
+            if None in row:
+                raise ValueError(f"line {reader.line_num}: too many columns")
+            raw_date = (row["date"] or "").strip()
+            try:
+                session = parse_session_date(raw_date)
+            except ValueError:
+                raise ValueError(f"line {reader.line_num}: invalid date {raw_date!r}") from None
+            if session in sessions:
+                raise ValueError(f"line {reader.line_num}: duplicate date {session}")
+
+            returns = []
+            for asset in assets:
+                try:
+                    value = Decimal(row[asset] or "")
+                    if not value.is_finite():
+                        raise InvalidOperation
+                except InvalidOperation:
+                    raise ValueError(
+                        f"line {reader.line_num}: {asset!r} return must be a finite decimal"
+                    ) from None
+                returns.append(value)
+            sessions[session] = tuple(returns)
+
+    if len(sessions) < 2:
+        raise ValueError("at least two trading sessions are required")
+    return DailyReturns(assets, dict(sorted(sessions.items())))
+
+
+def as_decimal(value: Fraction) -> Decimal:
+    return Decimal(value.numerator) / value.denominator
+
+
+def analyze_risk(data: DailyReturns, weights: dict[str, Decimal]) -> RiskResult:
+    """Compute sample statistics with the given weights applied to every session."""
+    if set(weights) != set(data.assets):
+        raise ValueError("weights must match the asset columns exactly")
+    if any(not weight.is_finite() or not 0 <= weight <= 1 for weight in weights.values()):
+        raise ValueError("weights must be finite and between 0 and 1")
+    ordered_weights = tuple(Fraction(weights[asset]) for asset in data.assets)
+    if sum(ordered_weights) != 1:
+        raise ValueError("weights must sum to 1")
+    if len(data.sessions) < 2:
+        raise ValueError("at least two trading sessions are required")
+
+    # Preserve exact sample arithmetic until the reported Decimal results.
+    returns = [tuple(map(Fraction, row)) for row in data.sessions.values()]
+    columns = zip(*returns, strict=True)
+    centered = {}
+    for asset, column in zip(data.assets, columns, strict=True):
+        average = mean(column)
+        centered[asset] = [value - average for value in column]
+
+    degrees_of_freedom = len(returns) - 1
+    covariance = {
+        asset: {
+            other: as_decimal(
+                sum(x * y for x, y in zip(values, other_values, strict=True)) / degrees_of_freedom
+            )
+            for other, other_values in centered.items()
+        }
+        for asset, values in centered.items()
+    }
+    portfolio = [
+        sum(weight * value for weight, value in zip(ordered_weights, row, strict=True))
+        for row in returns
+    ]
+    annualization = Decimal(TRADING_SESSIONS_PER_YEAR).sqrt()
+    asset_daily = {asset: covariance[asset][asset].sqrt() for asset in data.assets}
+    portfolio_daily = as_decimal(variance(portfolio)).sqrt()
+
+    return RiskResult(
+        covariance=covariance,
+        asset_volatility={
+            asset: Volatility(daily, daily * annualization) for asset, daily in asset_daily.items()
+        },
+        portfolio_returns=dict(zip(data.sessions, map(as_decimal, portfolio), strict=True)),
+        portfolio_volatility=Volatility(portfolio_daily, portfolio_daily * annualization),
+    )
+
+
+def parse_weight(value: str) -> tuple[str, Decimal]:
+    asset, separator, raw_weight = value.rpartition("=")
+    if not separator or not asset:
+        raise argparse.ArgumentTypeError("use ASSET=WEIGHT")
+    try:
+        return asset, Decimal(raw_weight)
+    except InvalidOperation:
+        raise argparse.ArgumentTypeError("weight must be a decimal number") from None
+
+
+def print_risk(result: RiskResult) -> None:
+    writer = csv.writer(sys.stdout, lineterminator="\n")
+    print("Asset volatility")
+    writer.writerow(("asset", "daily_volatility", "annualized_volatility"))
+    for asset, vol in result.asset_volatility.items():
+        writer.writerow((asset, vol.daily, vol.annualized))
+
+    print("\nDaily sample covariance")
+    writer.writerow(("asset", *result.covariance))
+    for asset, covariances in result.covariance.items():
+        writer.writerow((asset, *covariances.values()))
+
+    print("\nPortfolio volatility")
+    writer.writerow(("daily_volatility", "annualized_volatility"))
+    writer.writerow((result.portfolio_volatility.daily, result.portfolio_volatility.annualized))
+
+    print("\nDaily portfolio returns")
+    writer.writerow(("date", "portfolio_return"))
+    writer.writerows(result.portfolio_returns.items())
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Measure portfolio volatility from daily simple returns.")
+    parser.add_argument("returns", type=Path, help="CSV with date and asset return columns")
+    parser.add_argument(
+        "--weight", action="append", type=parse_weight, required=True, metavar="ASSET=WEIGHT",
+        help="long-only decimal weight (repeat once per asset)",
+    )
+    args = parser.parse_args(argv)
+    weights = dict(args.weight)
+    if len(weights) != len(args.weight):
+        parser.error("each asset must have exactly one weight")
+    try:
+        result = analyze_risk(read_returns(args.returns), weights)
+    except (OSError, ValueError, csv.Error, DecimalException) as error:
+        parser.error(str(error))
+    print_risk(result)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
