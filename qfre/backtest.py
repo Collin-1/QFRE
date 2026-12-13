@@ -50,6 +50,14 @@ class BacktestResult:
         return self.trades[0] if self.trades else None
 
 
+def parse_session_date(value: str) -> date:
+    """Parse a calendar date in YYYY-MM-DD form."""
+    session = date.fromisoformat(value)
+    if session.isoformat() != value:
+        raise ValueError("expected YYYY-MM-DD")
+    return session
+
+
 def read_closes(path: Path) -> list[Close]:
     closes = []
     seen = set()
@@ -62,9 +70,7 @@ def read_closes(path: Path) -> list[Close]:
         for row in rows:
             raw_date = (row["date"] or "").strip()
             try:
-                session = date.fromisoformat(raw_date)
-                if session.isoformat() != raw_date:
-                    raise ValueError
+                session = parse_session_date(raw_date)
             except ValueError:
                 raise ValueError(
                     f"line {rows.line_num}: invalid date {raw_date!r} (expected YYYY-MM-DD)"
@@ -91,19 +97,24 @@ def read_closes(path: Path) -> list[Close]:
 
 
 def buy_and_hold(
-    closes: list[Close], starting_cash: Decimal, *, fee_bps: Decimal = Decimal(0)
+    closes: list[Close], starting_cash: Decimal, *, fee_bps: Decimal = Decimal(0),
+    start_date: date | None = None, end_date: date | None = None,
 ) -> BacktestResult:
     """Request an invested portfolio after every close."""
-    return run_backtest(closes, starting_cash, lambda close: Target.INVESTED, fee_bps=fee_bps)
+    return run_backtest(
+        closes, starting_cash, lambda close: Target.INVESTED,
+        fee_bps=fee_bps, start_date=start_date, end_date=end_date,
+    )
 
 
 def run_backtest(
     closes: list[Close], starting_cash: Decimal, strategy: Callable[[Close], Target],
-    *, fee_bps: Decimal = Decimal(0),
+    *, fee_bps: Decimal = Decimal(0), start_date: date | None = None, end_date: date | None = None,
 ) -> BacktestResult:
     """Call the strategy after each validated chronological close.
 
-    Each call receives the current close. A changed target fills at the next close.
+    Earlier closes warm up the strategy. Targets from the inclusive evaluation
+    period fill at the next close if it is also within the period.
     """
     if not starting_cash.is_finite() or starting_cash <= 0:
         raise ValueError("starting cash must be finite and positive")
@@ -111,6 +122,8 @@ def run_backtest(
         raise ValueError("fee-bps must be finite and in the range 0 <= fee-bps < 10000")
     if not closes:
         raise ValueError("backtest requires at least one closing price")
+    if start_date is not None and end_date is not None and start_date > end_date:
+        raise ValueError("start date must be on or before end date")
 
     fee_rate = fee_bps / 10_000
     buy_cost_multiplier = 1 + fee_rate
@@ -121,6 +134,12 @@ def run_backtest(
     trades = []
     equity = []
     for close in closes:
+        if end_date is not None and close.date > end_date:
+            break
+        if start_date is not None and close.date < start_date:
+            strategy(close)
+            continue
+
         price = close.adjusted_close
         position_value = zero
         if position is not None:
@@ -150,6 +169,9 @@ def run_backtest(
 
         equity.append(Equity(close.date, cash + position_value))
         pending_signal = (close.date, strategy(close))
+
+    if not equity:
+        raise ValueError("evaluation period contains no closing prices")
 
     peak = starting_cash
     maximum_drawdown = Decimal(0)

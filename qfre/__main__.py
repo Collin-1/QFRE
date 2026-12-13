@@ -2,10 +2,11 @@
 
 import argparse
 import csv
+from datetime import date
 from decimal import Decimal, DecimalException, InvalidOperation
 from pathlib import Path
 
-from .backtest import BacktestResult, buy_and_hold, read_closes, run_backtest
+from .backtest import BacktestResult, buy_and_hold, parse_session_date, read_closes, run_backtest
 from .strategies import DEFAULT_MOVING_AVERAGE_WINDOW, MovingAverage
 
 
@@ -14,6 +15,13 @@ def decimal_amount(value: str) -> Decimal:
         return Decimal(value)
     except InvalidOperation:
         raise argparse.ArgumentTypeError("must be a decimal number") from None
+
+
+def evaluation_date(value: str) -> date:
+    try:
+        return parse_session_date(value)
+    except ValueError:
+        raise argparse.ArgumentTypeError("must be a valid date in YYYY-MM-DD form") from None
 
 
 def write_trade_log(path: Path, result: BacktestResult) -> None:
@@ -64,6 +72,12 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--trades", type=Path, default=Path("trades.csv"), help="trade log CSV path")
     parser.add_argument("--equity", type=Path, default=Path("equity.csv"), help="daily equity CSV path")
     parser.add_argument(
+        "--start-date", type=evaluation_date, metavar="YYYY-MM-DD", help="first evaluation date (inclusive)",
+    )
+    parser.add_argument(
+        "--end-date", type=evaluation_date, metavar="YYYY-MM-DD", help="last evaluation date (inclusive)",
+    )
+    parser.add_argument(
         "--strategy", choices=("buy-and-hold", "moving-average"), default="buy-and-hold",
         help="strategy to backtest (default: buy-and-hold)",
     )
@@ -97,12 +111,21 @@ def main(argv: list[str] | None = None) -> int:
             raise ValueError("input and output CSV paths must be distinct")
         closes = read_closes(args.prices)
         if strategy is None:
-            result = buy_and_hold(closes, args.starting_cash, fee_bps=args.fee_bps)
+            result = buy_and_hold(
+                closes, args.starting_cash, fee_bps=args.fee_bps,
+                start_date=args.start_date, end_date=args.end_date,
+            )
         else:
-            result = run_backtest(closes, args.starting_cash, strategy, fee_bps=args.fee_bps)
+            result = run_backtest(
+                closes, args.starting_cash, strategy, fee_bps=args.fee_bps,
+                start_date=args.start_date, end_date=args.end_date,
+            )
         benchmark = None
         if args.compare_buy_and_hold:
-            benchmark = buy_and_hold(closes, args.starting_cash, fee_bps=args.fee_bps)
+            benchmark = buy_and_hold(
+                closes, args.starting_cash, fee_bps=args.fee_bps,
+                start_date=args.start_date, end_date=args.end_date,
+            )
         write_trade_log(args.trades, result)
         write_daily_equity(args.equity, result)
         if benchmark is not None:
