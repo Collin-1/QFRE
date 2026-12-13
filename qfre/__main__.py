@@ -9,11 +9,11 @@ from .backtest import BacktestResult, buy_and_hold, read_closes, run_backtest
 from .strategies import DEFAULT_MOVING_AVERAGE_WINDOW, MovingAverage
 
 
-def cash_amount(value: str) -> Decimal:
+def decimal_amount(value: str) -> Decimal:
     try:
         return Decimal(value)
     except InvalidOperation:
-        raise argparse.ArgumentTypeError("starting cash must be a number") from None
+        raise argparse.ArgumentTypeError("must be a decimal number") from None
 
 
 def write_trade_log(path: Path, result: BacktestResult) -> None:
@@ -55,7 +55,11 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Run a daily single-asset backtest.")
     parser.add_argument("prices", type=Path, help="input CSV with date and adjusted_close columns")
     parser.add_argument(
-        "--starting-cash", type=cash_amount, default="1000", help="starting cash (default: 1000)"
+        "--starting-cash", type=decimal_amount, default="1000", help="starting cash (default: 1000)"
+    )
+    parser.add_argument(
+        "--fee-bps", type=decimal_amount, default="0", metavar="BPS",
+        help="fee per trade in basis points, from 0 up to 10000 exclusive (default: 0)",
     )
     parser.add_argument("--trades", type=Path, default=Path("trades.csv"), help="trade log CSV path")
     parser.add_argument("--equity", type=Path, default=Path("equity.csv"), help="daily equity CSV path")
@@ -93,10 +97,12 @@ def main(argv: list[str] | None = None) -> int:
             raise ValueError("input and output CSV paths must be distinct")
         closes = read_closes(args.prices)
         if strategy is None:
-            result = buy_and_hold(closes, args.starting_cash)
+            result = buy_and_hold(closes, args.starting_cash, fee_bps=args.fee_bps)
         else:
-            result = run_backtest(closes, args.starting_cash, strategy)
-        benchmark = buy_and_hold(closes, args.starting_cash) if args.compare_buy_and_hold else None
+            result = run_backtest(closes, args.starting_cash, strategy, fee_bps=args.fee_bps)
+        benchmark = None
+        if args.compare_buy_and_hold:
+            benchmark = buy_and_hold(closes, args.starting_cash, fee_bps=args.fee_bps)
         write_trade_log(args.trades, result)
         write_daily_equity(args.equity, result)
         if benchmark is not None:

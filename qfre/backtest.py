@@ -90,13 +90,16 @@ def read_closes(path: Path) -> list[Close]:
     return sorted(closes, key=lambda close: close.date)
 
 
-def buy_and_hold(closes: list[Close], starting_cash: Decimal) -> BacktestResult:
+def buy_and_hold(
+    closes: list[Close], starting_cash: Decimal, *, fee_bps: Decimal = Decimal(0)
+) -> BacktestResult:
     """Request an invested portfolio after every close."""
-    return run_backtest(closes, starting_cash, lambda close: Target.INVESTED)
+    return run_backtest(closes, starting_cash, lambda close: Target.INVESTED, fee_bps=fee_bps)
 
 
 def run_backtest(
-    closes: list[Close], starting_cash: Decimal, strategy: Callable[[Close], Target]
+    closes: list[Close], starting_cash: Decimal, strategy: Callable[[Close], Target],
+    *, fee_bps: Decimal = Decimal(0),
 ) -> BacktestResult:
     """Call the strategy after each validated chronological close.
 
@@ -104,9 +107,13 @@ def run_backtest(
     """
     if not starting_cash.is_finite() or starting_cash <= 0:
         raise ValueError("starting cash must be finite and positive")
+    if not fee_bps.is_finite() or not 0 <= fee_bps < 10_000:
+        raise ValueError("fee-bps must be finite and in the range 0 <= fee-bps < 10000")
     if not closes:
         raise ValueError("backtest requires at least one closing price")
 
+    fee_rate = fee_bps / 10_000
+    buy_cost_multiplier = 1 + fee_rate
     zero = Decimal(0)
     cash = starting_cash
     position: Trade | None = None
@@ -123,15 +130,21 @@ def run_backtest(
         if pending_signal is not None:
             signal_date, target = pending_signal
             if target is Target.INVESTED and position is None:
-                position = Trade(signal_date, close.date, price, cash / price, cash)
+                notional = cash / buy_cost_multiplier if fee_rate else cash
+                fee = notional * fee_rate if fee_rate else zero
+                position = Trade(signal_date, close.date, price, notional / price, notional, fee=fee)
                 trades.append(position)
-                position_value = cash
+                position_value = notional
                 cash = zero
             elif target is Target.CASH and position is not None:
+                fee = position_value * fee_rate if fee_rate else zero
                 trades.append(
-                    Trade(signal_date, close.date, price, position.units, position_value, side="SELL")
+                    Trade(
+                        signal_date, close.date, price, position.units, position_value,
+                        side="SELL", fee=fee,
+                    )
                 )
-                cash = position_value
+                cash = position_value - fee
                 position = None
                 position_value = zero
 
