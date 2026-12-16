@@ -1,12 +1,14 @@
-"""Sample covariance and fixed-weight portfolio volatility from daily returns."""
+"""Volatility, covariance, and historical tail risk from daily portfolio returns."""
 
 import argparse
 import csv
 import sys
+from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import date
 from decimal import Decimal, DecimalException, InvalidOperation
 from fractions import Fraction
+from math import ceil
 from pathlib import Path
 from statistics import mean, variance
 
@@ -34,6 +36,15 @@ class RiskResult:
     asset_volatility: dict[str, Volatility]
     portfolio_returns: dict[date, Decimal]
     portfolio_volatility: Volatility
+
+
+@dataclass(frozen=True)
+class HistoricalTailRisk:
+    confidence: Decimal
+    sample_size: int
+    tail_observations: Decimal
+    value_at_risk: Decimal
+    expected_shortfall: Decimal
 
 
 def read_returns(path: Path) -> DailyReturns:
@@ -128,6 +139,32 @@ def analyze_risk(data: DailyReturns, weights: dict[str, Decimal]) -> RiskResult:
     )
 
 
+def historical_tail_risk(returns: Iterable[Decimal], confidence: Decimal) -> HistoricalTailRisk:
+    """Estimate one-session VaR by rank and ES from the exact upper tail mass."""
+    if not confidence.is_finite() or not 0 < confidence < 1:
+        raise ValueError("confidence must be finite and strictly between 0 and 1")
+
+    losses = sorted(-Fraction(value) for value in returns)
+    sample_size = len(losses)
+    if not sample_size:
+        raise ValueError("at least one portfolio return is required")
+
+    quantile_position = Fraction(confidence) * sample_size
+    rank = ceil(quantile_position)
+    value_at_risk = losses[rank - 1]
+    tail_observations = sample_size - quantile_position
+    # Higher ranks enter in full, including ties. The VaR rank contributes only the remainder.
+    tail_loss_sum = sum(losses[rank:]) + (rank - quantile_position) * value_at_risk
+
+    return HistoricalTailRisk(
+        confidence=confidence,
+        sample_size=sample_size,
+        tail_observations=as_decimal(tail_observations),
+        value_at_risk=as_decimal(value_at_risk),
+        expected_shortfall=as_decimal(tail_loss_sum / tail_observations),
+    )
+
+
 def parse_weight(value: str) -> tuple[str, Decimal]:
     asset, separator, raw_weight = value.rpartition("=")
     if not separator or not asset:
@@ -138,7 +175,14 @@ def parse_weight(value: str) -> tuple[str, Decimal]:
         raise argparse.ArgumentTypeError("weight must be a decimal number") from None
 
 
-def print_risk(result: RiskResult) -> None:
+def parse_confidence(value: str) -> Decimal:
+    try:
+        return Decimal(value)
+    except InvalidOperation:
+        raise argparse.ArgumentTypeError("confidence must be a decimal number") from None
+
+
+def print_risk(result: RiskResult, tail_risk: HistoricalTailRisk | None = None) -> None:
     writer = csv.writer(sys.stdout, lineterminator="\n")
     print("Asset volatility")
     writer.writerow(("asset", "daily_volatility", "annualized_volatility"))
@@ -158,6 +202,14 @@ def print_risk(result: RiskResult) -> None:
     writer.writerow(("date", "portfolio_return"))
     writer.writerows(result.portfolio_returns.items())
 
+    if tail_risk is not None:
+        print("\nOne-session historical VaR and Expected Shortfall")
+        writer.writerow(("confidence", "sample_size", "tail_observations", "var", "expected_shortfall"))
+        writer.writerow((
+            tail_risk.confidence, tail_risk.sample_size, tail_risk.tail_observations,
+            tail_risk.value_at_risk, tail_risk.expected_shortfall,
+        ))
+
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Measure portfolio volatility from daily simple returns.")
@@ -166,15 +218,22 @@ def main(argv: list[str] | None = None) -> int:
         "--weight", action="append", type=parse_weight, required=True, metavar="ASSET=WEIGHT",
         help="long-only decimal weight (repeat once per asset)",
     )
+    parser.add_argument(
+        "--confidence", type=parse_confidence, metavar="LEVEL",
+        help="confidence strictly between 0 and 1 for one-session historical VaR and Expected Shortfall",
+    )
     args = parser.parse_args(argv)
     weights = dict(args.weight)
     if len(weights) != len(args.weight):
         parser.error("each asset must have exactly one weight")
     try:
         result = analyze_risk(read_returns(args.returns), weights)
+        tail_risk = None
+        if args.confidence is not None:
+            tail_risk = historical_tail_risk(result.portfolio_returns.values(), args.confidence)
     except (OSError, ValueError, csv.Error, DecimalException) as error:
         parser.error(str(error))
-    print_risk(result)
+    print_risk(result, tail_risk)
     return 0
 
 
