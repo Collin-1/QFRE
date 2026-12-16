@@ -80,3 +80,25 @@ volatilities are displayed as decimals, so `0.05` means 5%. Sample variance and
 covariance use `n - 1`. Annualization multiplies daily volatility by `sqrt(252)`,
 assuming 252 trading sessions per year. Fixed weights model rebalancing each
 session without trading costs.
+
+### One-session historical VaR and Expected Shortfall
+
+Add `--confidence` with a finite decimal strictly between 0 and 1 to print
+one-session historical Value at Risk (VaR) and Expected Shortfall (ES), along with
+the confidence, sample size, and effective number of tail observations.
+
+```sh
+python -m qfre.risk tests/fixtures/risk_tail_returns.csv --weight A=1 --confidence 0.8125
+```
+
+Each loss is the negative of its portfolio return, so a negative VaR or ES
+represents a gain. Sort losses from smallest to largest. VaR is the loss at the
+one-based rank `ceil(confidence × sample size)`. ES averages the worst
+`(1 − confidence) × sample size` observations, weighting the next observation by
+the fractional remainder. Ties are counted by rank and leave the tail size unchanged.
+Both estimates use one session as their horizon.
+
+The example gives 6% VaR and about 8.6667% ES. The tail represents 1.5 sessions,
+with full weight on the 10% loss and half weight on the 6% loss. With so few tail
+observations, a single extreme return can dominate ES, and a small change in the
+sample can move VaR to a different observed loss.

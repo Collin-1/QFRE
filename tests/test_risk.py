@@ -6,10 +6,11 @@ from statistics import variance
 
 import pytest
 
-from qfre.risk import analyze_risk, main, read_returns
+from qfre.risk import analyze_risk, historical_tail_risk, main, read_returns
 
 
 FIXTURE = Path(__file__).parent / "fixtures" / "risk_returns.csv"
+TAIL_FIXTURE = FIXTURE.with_name("risk_tail_returns.csv")
 
 
 @pytest.mark.parametrize(("weight_a", "portfolio_returns", "daily_volatility"), [
@@ -57,6 +58,65 @@ def test_risk_cli_prints_statistics_and_dated_returns():
         "Daily portfolio returns", "date,portfolio_return",
         "2024-01-08,-0.05", "2024-01-09,0", "2024-01-10,0.05",
     ]
+
+
+@pytest.mark.parametrize(("confidence", "tail_observations", "var", "es"), [
+    ("0.75", "2", "0.04", Decimal("0.08")),
+    ("0.8125", "1.5", "0.06", Decimal(13) / 150),
+])
+def test_historical_tail_risk_with_whole_and_fractional_tails(confidence, tail_observations, var, es):
+    losses = ("0.10", "0.06", "0.04", "0.02", "0.01", "0", "-0.02", "-0.04")
+    result = historical_tail_risk((-Decimal(loss) for loss in losses), Decimal(confidence))
+
+    assert result.confidence == Decimal(confidence)
+    assert result.sample_size == 8
+    assert result.tail_observations == Decimal(tail_observations)
+    assert result.value_at_risk == Decimal(var)
+    assert result.expected_shortfall == es
+
+
+def test_tail_ties_are_counted_by_rank():
+    losses = ("0", "0.01", "0.04", "0.04", "0.04", "0.10")
+    result = historical_tail_risk((-Decimal(loss) for loss in losses), Decimal("0.625"))
+
+    assert result.tail_observations == Decimal("2.25")
+    assert result.value_at_risk == Decimal("0.04")
+    assert result.expected_shortfall == Decimal(1) / 15
+
+
+def test_all_gain_sample_keeps_negative_var_and_expected_shortfall():
+    returns = map(Decimal, ("0.04", "0.03", "0.02", "0.01"))
+    result = historical_tail_risk(returns, Decimal("0.50"))
+
+    assert result.value_at_risk == Decimal("-0.03")
+    assert result.expected_shortfall == Decimal("-0.015")
+
+
+@pytest.mark.parametrize("confidence", ["-0.1", "0", "1", "1.1", "NaN", "Infinity", "invalid"])
+def test_cli_rejects_invalid_confidence(confidence, capsys):
+    with pytest.raises(SystemExit) as error:
+        main([str(TAIL_FIXTURE), "--weight", "A=1", "--confidence", confidence])
+    assert error.value.code == 2
+    output = capsys.readouterr()
+    assert "confidence must be" in output.err
+    assert not output.out
+
+
+@pytest.mark.parametrize(("fixture", "weights", "confidence", "expected"), [
+    (TAIL_FIXTURE, ["--weight", "A=1"], "0.8125", ("8", "1.5", "0.06", Decimal(13) / 150)),
+    (FIXTURE, ["--weight", "A=0.75", "--weight", "B=0.25"], "0.95", ("3", "0.15", "0.05", Decimal("0.05"))),
+])
+def test_risk_cli_appends_tail_statistics_from_portfolio_returns(fixture, weights, confidence, expected):
+    args = [sys.executable, "-m", "qfre.risk", str(fixture), *weights]
+    baseline = subprocess.run(args, capture_output=True, text=True, check=True)
+    run = subprocess.run([*args, "--confidence", confidence], capture_output=True, text=True, check=True)
+
+    assert run.stdout.startswith(baseline.stdout)
+    heading, header, row = run.stdout[len(baseline.stdout):].strip().splitlines()
+    assert heading == "One-session historical VaR and Expected Shortfall"
+    assert header == "confidence,sample_size,tail_observations,var,expected_shortfall"
+    level, size, count, var, es = row.split(",")
+    assert (level, size, count, var, Decimal(es)) == (confidence, *expected)
 
 
 @pytest.mark.parametrize(("contents", "message"), [
