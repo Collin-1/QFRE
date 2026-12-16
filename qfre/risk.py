@@ -91,15 +91,25 @@ def as_decimal(value: Fraction) -> Decimal:
     return Decimal(value.numerator) / value.denominator
 
 
-def analyze_risk(data: DailyReturns, weights: dict[str, Decimal]) -> RiskResult:
-    """Compute sample statistics with the given weights applied to every session."""
-    if set(weights) != set(data.assets):
+def validate_weights(assets: tuple[str, ...], weights: dict[str, Decimal]) -> tuple[Fraction, ...]:
+    """Return exact long-only weights in CSV column order."""
+    if set(weights) != set(assets):
         raise ValueError("weights must match the asset columns exactly")
     if any(not weight.is_finite() or not 0 <= weight <= 1 for weight in weights.values()):
         raise ValueError("weights must be finite and between 0 and 1")
-    ordered_weights = tuple(Fraction(weights[asset]) for asset in data.assets)
+    ordered_weights = tuple(Fraction(weights[asset]) for asset in assets)
     if sum(ordered_weights) != 1:
         raise ValueError("weights must sum to 1")
+    return ordered_weights
+
+
+def weighted_return(weights: tuple[Fraction, ...], returns: tuple[Fraction, ...]) -> Fraction:
+    return sum((weight * value for weight, value in zip(weights, returns, strict=True)), Fraction(0))
+
+
+def analyze_risk(data: DailyReturns, weights: dict[str, Decimal]) -> RiskResult:
+    """Compute sample statistics with the given weights applied to every session."""
+    ordered_weights = validate_weights(data.assets, weights)
     if len(data.sessions) < 2:
         raise ValueError("at least two trading sessions are required")
 
@@ -121,10 +131,7 @@ def analyze_risk(data: DailyReturns, weights: dict[str, Decimal]) -> RiskResult:
         }
         for asset, values in centered.items()
     }
-    portfolio = [
-        sum(weight * value for weight, value in zip(ordered_weights, row, strict=True))
-        for row in returns
-    ]
+    portfolio = [weighted_return(ordered_weights, row) for row in returns]
     annualization = Decimal(TRADING_SESSIONS_PER_YEAR).sqrt()
     asset_daily = {asset: covariance[asset][asset].sqrt() for asset in data.assets}
     portfolio_daily = as_decimal(variance(portfolio)).sqrt()
@@ -175,6 +182,13 @@ def parse_weight(value: str) -> tuple[str, Decimal]:
         raise argparse.ArgumentTypeError("weight must be a decimal number") from None
 
 
+def collect_weights(entries: list[tuple[str, Decimal]]) -> dict[str, Decimal]:
+    weights = dict(entries)
+    if len(weights) != len(entries):
+        raise ValueError("each asset must have exactly one weight")
+    return weights
+
+
 def parse_confidence(value: str) -> Decimal:
     try:
         return Decimal(value)
@@ -223,10 +237,8 @@ def main(argv: list[str] | None = None) -> int:
         help="confidence strictly between 0 and 1 for one-session historical VaR and Expected Shortfall",
     )
     args = parser.parse_args(argv)
-    weights = dict(args.weight)
-    if len(weights) != len(args.weight):
-        parser.error("each asset must have exactly one weight")
     try:
+        weights = collect_weights(args.weight)
         result = analyze_risk(read_returns(args.returns), weights)
         tail_risk = None
         if args.confidence is not None:
