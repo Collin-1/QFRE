@@ -102,3 +102,26 @@ The example gives 6% VaR and about 8.6667% ES. The tail represents 1.5 sessions,
 with full weight on the 10% loss and half weight on the 6% loss. With so few tail
 observations, a single extreme return can dominate ES, and a small change in the
 sample can move VaR to a different observed loss.
+
+### Portfolio scenario simulation
+
+Use the same daily returns CSV and long-only weights as the risk module.
+For example, simulate the synthetic two-asset portfolio for five sessions.
+
+```sh
+python -m qfre.simulate tests/fixtures/risk_returns.csv --weight A=0.75 --weight B=0.25 --paths 1000 --horizon 5 --block-size 2 --seed 42 --initial-value 1000 --output simulation_percentiles.csv
+```
+
+For each path, the simulator draws uniformly from all valid starts of contiguous
+historical blocks, with replacement. It keeps each day's asset returns together
+and trims the final block to the requested horizon. It applies the same weights
+each session and compounds the resulting portfolio returns without trading costs.
+Asset returns must be at least −100%.
+
+The CLI prints the run settings, terminal value percentiles, and the fraction of
+paths that finish strictly below the starting value. The CSV contains `session`,
+`p05`, `p50`, and `p95`, starting at session zero. For each session, the simulator
+sorts portfolio values and evaluates each percentile at zero-based position
+`(path count − 1) × percentile / 100`, interpolating linearly between adjacent
+values when the position is fractional. Results depend on the historical sample
+and the block size, which determines how many consecutive sessions stay together.
